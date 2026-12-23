@@ -1,110 +1,106 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Net;
-using ZooStepConverter.BusinessLogic.Common;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using ZooStepConverter.DataAccess;
 
 namespace ZooStepConverter.BusinessLogic.Services
 {
     /// <summary>
-    /// Business Logic Layer: Handles updating the Zoo CLI binary with lock-bypassing atomic replacement and fallback support.
+    /// Business Logic Layer: Installs the latest Zoo CLI, verifying the download and restoring the old version on failure.
     /// </summary>
     public class CliUpdateService
     {
-        private readonly ZooProcessRunner _processRunner;
+        private const string DownloadUrl = "https://github.com/KittyCAD/cli/releases/latest/download/zoo-x86_64-pc-windows-gnu";
 
-        public CliUpdateService(ZooProcessRunner processRunner)
-        {
-            _processRunner = processRunner ?? new ZooProcessRunner();
-        }
-
-        public void UpdateCli(string apiToken, Action<string> log, Action onPreflightNeeded)
+        public void UpdateCli(Action<string> log, Action onPreflightNeeded)
         {
             log("");
             log("Updating Zoo CLI...");
+
+            string zooPath = ZooProcessRunner.FindZooPath();
+            if (zooPath == "zoo")
+            {
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                zooPath = Path.Combine(localAppData, "Zoo", "zoo.exe");
+            }
+            string download = Path.Combine(Path.GetDirectoryName(zooPath), "zoo.download.exe");
+
             try
             {
-                // Kill any running zoo instances that might lock the file
-                foreach (var proc in Process.GetProcessesByName("zoo"))
-                {
-                    try { proc.Kill(); proc.WaitForExit(1500); } catch { }
-                }
+                Directory.CreateDirectory(Path.GetDirectoryName(zooPath));
 
-                string zooPath = ZooProcessRunner.FindZooPath();
-                if (string.IsNullOrEmpty(zooPath) || zooPath == "zoo")
-                {
-                    string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                    zooPath = Path.Combine(localAppData, "Zoo", "zoo.exe");
-                }
-
-                string zooDir = Path.GetDirectoryName(zooPath);
-                if (!Directory.Exists(zooDir)) Directory.CreateDirectory(zooDir);
-
-                string downloadUrl = "https://github.com/KittyCAD/cli/releases/download/v0.2.204/zoo-x86_64-pc-windows-gnu";
-                try
-                {
-                    using (var wcApi = new WebClient())
-                    {
-                        wcApi.Headers["User-Agent"] = "ZooStepConverter";
-                        string releaseJson = wcApi.DownloadString("https://api.github.com/repos/KittyCAD/cli/releases/latest");
-                        string tag = TextHelpers.JsonStr(releaseJson, "tag_name");
-                        if (!string.IsNullOrEmpty(tag))
-                        {
-                            downloadUrl = "https://github.com/KittyCAD/cli/releases/download/" + tag + "/zoo-x86_64-pc-windows-gnu";
-                            log("  Found latest release on GitHub: " + tag);
-                        }
-                    }
-                }
-                catch { }
-
-                string tempDownload = Path.Combine(zooDir, "zoo.download.exe");
-                string oldBackup = Path.Combine(zooDir, "zoo.old.exe");
-
-                if (File.Exists(tempDownload))
-                {
-                    try { File.Delete(tempDownload); } catch { }
-                }
-
-                log("  [1/3] Downloading latest binary...");
+                log("  [1/3] Downloading the latest version (over 100 MB, this can take a while)...");
+                string checksum;
                 using (var wc = new WebClient())
                 {
                     wc.Headers["User-Agent"] = "ZooStepConverter";
-                    wc.DownloadFile(downloadUrl, tempDownload);
+                    checksum = wc.DownloadString(DownloadUrl + ".sha256");
+                    wc.Headers["User-Agent"] = "ZooStepConverter";
+                    wc.DownloadFile(DownloadUrl, download);
                 }
 
-                log("  [2/3] Safely replacing zoo.exe (bypassing Windows file lock)...");
-                if (File.Exists(oldBackup))
-                {
-                    try { File.Delete(oldBackup); } catch { }
-                }
+                log("  [2/3] Verifying the download...");
+                if (!MatchesSha256(download, checksum))
+                    throw new InvalidDataException("the download does not match Zoo's published checksum.");
 
-                if (File.Exists(zooPath))
-                {
-                    File.Move(zooPath, oldBackup);
-                }
-
-                File.Move(tempDownload, zooPath);
-
-                try
-                {
-                    if (File.Exists(oldBackup)) File.Delete(oldBackup);
-                }
-                catch { }
-
-                log("  [3/3] Zoo CLI updated successfully!");
-                if (onPreflightNeeded != null) onPreflightNeeded();
+                log("  [3/3] Replacing zoo.exe...");
+                ReplaceFile(download, zooPath);
             }
             catch (Exception ex)
             {
-                log("  [!] Direct download error: " + ex.Message);
-                log("      Attempting CLI self-update command as fallback...");
-                string outp;
-                int code = _processRunner.RunZoo("update", null, apiToken, out outp);
-                log("      " + outp);
-                if (code == 0 && onPreflightNeeded != null) onPreflightNeeded();
+                TryDelete(download);
+                log("[ERROR] Update failed: " + ex.Message);
+                log("        Your existing Zoo CLI, if any, was kept. Try again later.");
+                return;
             }
+
+            log("  Zoo CLI updated successfully!");
+            if (onPreflightNeeded != null) onPreflightNeeded();
+        }
+
+        // checksumText is the content of a .sha256 file: the hash, optionally followed by a file name.
+        public static bool MatchesSha256(string file, string checksumText)
+        {
+            var expected = Regex.Match(checksumText ?? "", @"^\s*([0-9a-fA-F]{64})\b");
+            if (!expected.Success) return false;
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(file))
+            {
+                string actual = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+                return string.Equals(actual, expected.Groups[1].Value, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        // Moves newFile over target. A running .exe cannot be overwritten but can be renamed,
+        // so the old file is moved aside first, and moved back if the new one cannot be placed.
+        public static void ReplaceFile(string newFile, string target)
+        {
+            string backup = target + ".old";
+            // Includes backups an earlier update could not delete because the old version was still running
+            foreach (string old in Directory.GetFiles(Path.GetDirectoryName(target), Path.GetFileName(target) + "*.old")) TryDelete(old);
+            if (File.Exists(backup)) backup = target + "." + Guid.NewGuid().ToString("N") + ".old";
+
+            bool hadOld = File.Exists(target);
+            if (hadOld) File.Move(target, backup);
+            try
+            {
+                File.Move(newFile, target);
+            }
+            catch
+            {
+                if (hadOld) File.Move(backup, target);
+                throw;
+            }
+            if (hadOld) TryDelete(backup);
+        }
+
+        private static void TryDelete(string path)
+        {
+            try { File.Delete(path); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 }
-

@@ -39,6 +39,7 @@
     <Reference Include="System.Windows.Forms" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="DataAccess\FolderLinks.cs" />
     <Compile Include="DataAccess\TokenRepository.cs" />
     <Compile Include="DataAccess\ZooApiClient.cs" />
     <Compile Include="DataAccess\ZooProcessRunner.cs" />

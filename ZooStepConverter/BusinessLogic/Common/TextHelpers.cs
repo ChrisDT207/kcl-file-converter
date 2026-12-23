@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace ZooStepConverter.BusinessLogic.Common
@@ -13,6 +14,16 @@ namespace ZooStepConverter.BusinessLogic.Common
             if (json == null) return null;
             var m = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*\"([^\"]*)\"");
             return m.Success ? m.Groups[1].Value : null;
+        }
+
+        // Reads a non-negative JSON number (quoted or not) the same way on every regional setting.
+        public static double? JsonNumber(string json, string key)
+        {
+            if (json == null) return null;
+            var m = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*\"?([0-9]+(?:\\.[0-9]+)?)");
+            double value;
+            if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out value)) return value;
+            return null;
         }
 
         public static string FirstLine(string s)

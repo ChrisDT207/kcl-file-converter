@@ -15,15 +15,17 @@ if not exist "%CSC%" (
 )
 
 pushd "%~dp0"
-"%CSC%" /nologo /target:winexe /r:System.Security.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:ZooStepConverter.exe /recurse:*.cs
-if %ERRORLEVEL% EQU 0 (
+"%CSC%" /nologo /codepage:65001 /target:winexe /r:System.Security.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:ZooStepConverter.exe /recurse:*.cs
+set "RESULT=%ERRORLEVEL%"
+if %RESULT% EQU 0 (
     echo.
     echo ========================================================
     echo   SUCCESS: ZooStepConverter.exe built successfully!
     echo ========================================================
 ) else (
     echo.
-    echo [ERROR] Build failed with exit code %ERRORLEVEL%.
+    echo [ERROR] Build failed with exit code %RESULT%.
 )
 popd
+exit /b %RESULT%
 

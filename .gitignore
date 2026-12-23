@@ -1,0 +1,12 @@
+# Build output
+bin/
+obj/
+*.pdb
+Tests/Tests.exe
+
+# Editor files
+.vs/
+*.user
+
+# Converter output
+STEP_Exports/

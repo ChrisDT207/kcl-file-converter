@@ -20,11 +20,12 @@ namespace ZooStepConverter.Presentation.Forms
         private Button btnConvert;
         private Button btnCancel;
         private Button btnLogin;
+        private Button btnLogout;
         private Button btnCheck;
         private Button btnOpenFolder;
         private Button btnUpdateCli;
         private ComboBox cmbMode;
-        private CheckBox chkAutoFallback;
+        private CheckBox chkSubfolders;
         private ProgressBar progressBar;
         private TextBox txtLog;
         private Label lblStatus;
@@ -44,13 +45,13 @@ namespace ZooStepConverter.Presentation.Forms
             // Initialize underlying services
             processRunner = new ZooProcessRunner();
             authService = new AuthService(processRunner);
-            cliUpdateService = new CliUpdateService(processRunner);
+            cliUpdateService = new CliUpdateService();
             conversionService = new StepConversionService(processRunner);
 
             Text = "Zoo KCL → STEP Converter (Zoo Studio Edition)";
             Font = new Font("Segoe UI", 9F);
             ClientSize = new Size(740, 520);
-            MinimumSize = new Size(640, 420);
+            MinimumSize = new Size(756, 420);
             AllowDrop = true;
             DragEnter += OnDragEnter;
             DragDrop += OnDragDrop;
@@ -112,7 +113,13 @@ namespace ZooStepConverter.Presentation.Forms
             btnOpenFolder.Click += OnOpenFolder;
             Controls.Add(btnOpenFolder);
 
-            // Mode and Fallback options row
+            btnLogout = new Button();
+            btnLogout.Text = "Log out";
+            btnLogout.SetBounds(633, 62, 95, 28);
+            btnLogout.Click += OnLogout;
+            Controls.Add(btnLogout);
+
+            // Mode and subfolder options row
             var lblMode = new Label();
             lblMode.Text = "Mode:";
             lblMode.SetBounds(12, 100, 42, 20);
@@ -127,11 +134,10 @@ namespace ZooStepConverter.Presentation.Forms
             cmbMode.SetBounds(58, 97, 230, 24);
             Controls.Add(cmbMode);
 
-            chkAutoFallback = new CheckBox();
-            chkAutoFallback.Text = "Auto-fallback for KCL 3.0 on older CLIs";
-            chkAutoFallback.Checked = true;
-            chkAutoFallback.SetBounds(300, 98, 260, 22);
-            Controls.Add(chkAutoFallback);
+            chkSubfolders = new CheckBox();
+            chkSubfolders.Text = "Include subfolders";
+            chkSubfolders.SetBounds(300, 98, 200, 22);
+            Controls.Add(chkSubfolders);
 
             lblStatus = new Label();
             lblStatus.Text = "";
@@ -158,7 +164,8 @@ namespace ZooStepConverter.Presentation.Forms
             Controls.Add(txtLog);
 
             apiToken = TokenRepository.LoadToken();
-            Shown += delegate { StartThread(Preflight); };
+            Shown += delegate { StartThread(Preflight, true); };
+            FormClosing += delegate { cancelRequested = true; processRunner.KillCurrent(); };
         }
 
         // ---------- UI events ----------
@@ -192,24 +199,38 @@ namespace ZooStepConverter.Presentation.Forms
             StartThread(delegate
             {
                 authService.OAuthLogin(
+                    IsCancelRequested,
                     Log,
                     SetStatus,
                     delegate(string newToken) { apiToken = newToken; },
                     Preflight);
-            });
+            }, true);
+        }
+
+        private void OnLogout(object sender, EventArgs e)
+        {
+            if (!TokenRepository.DeleteToken())
+            {
+                Log("[ERROR] Could not remove the saved login: " + TokenRepository.TokenPath);
+                return;
+            }
+            apiToken = null;
+            SetStatus("Logged out", Color.DarkOrange);
+            Log("Logged out of this app. If you also logged in with the Zoo CLI itself, that login still works;");
+            Log("run \"zoo auth logout\" to remove it.");
         }
 
         private void OnCheckAccount(object sender, EventArgs e)
         {
-            StartThread(Preflight);
+            StartThread(Preflight, true);
         }
 
         private void OnUpdateCli(object sender, EventArgs e)
         {
             StartThread(delegate
             {
-                cliUpdateService.UpdateCli(apiToken, Log, Preflight);
-            });
+                cliUpdateService.UpdateCli(Log, Preflight);
+            }, false);
         }
 
         private void OnOpenFolder(object sender, EventArgs e)
@@ -223,7 +244,7 @@ namespace ZooStepConverter.Presentation.Forms
         private void OnCancel(object sender, EventArgs e)
         {
             cancelRequested = true;
-            Log("[!] Cancelling conversion...");
+            Log("[!] Cancelling...");
             btnCancel.Enabled = false;
         }
 
@@ -237,39 +258,43 @@ namespace ZooStepConverter.Presentation.Forms
                 return;
             }
 
-            cancelRequested = false;
             var mode = (ConversionMode)cmbMode.SelectedIndex;
-            bool fallback = chkAutoFallback.Checked;
+            bool subfolders = chkSubfolders.Checked;
             StartThread(delegate
             {
                 conversionService.ConvertFolder(
                     folder,
                     mode,
-                    fallback,
+                    subfolders,
                     apiToken,
-                    delegate { return cancelRequested; },
+                    IsCancelRequested,
                     Log,
                     UpdateProgress,
-                    delegate(string outDir) { lastOutputDir = outDir; },
-                    delegate { EnableOpenFolder(true); });
-            });
+                    delegate(string outDir) { lastOutputDir = outDir; EnableOpenFolder(true); });
+            }, true);
         }
 
         // ---------- Background Work & Helpers ----------
 
         private void Preflight()
         {
-            authService.Preflight(apiToken, Log, SetStatus);
+            authService.Preflight(apiToken, IsCancelRequested, Log, SetStatus);
         }
 
-        private void StartThread(ThreadStart work)
+        private bool IsCancelRequested()
         {
-            SetBusy(true);
+            return cancelRequested;
+        }
+
+        private void StartThread(ThreadStart work, bool cancellable)
+        {
+            cancelRequested = false;
+            SetBusy(true, cancellable);
             var t = new Thread(delegate()
             {
                 try { work(); }
                 catch (Exception ex) { Log("[ERROR] " + ex.Message); }
-                finally { SetBusy(false); }
+                finally { SetBusy(false, false); }
             });
             t.IsBackground = true;
             t.Start();
@@ -309,17 +334,18 @@ namespace ZooStepConverter.Presentation.Forms
             btnOpenFolder.Enabled = enable;
         }
 
-        private void SetBusy(bool busy)
+        private void SetBusy(bool busy, bool cancellable)
         {
-            if (InvokeRequired) { BeginInvoke((Action)delegate { SetBusy(busy); }); return; }
+            if (InvokeRequired) { BeginInvoke((Action)delegate { SetBusy(busy, cancellable); }); return; }
             btnConvert.Enabled = !busy;
-            btnCancel.Enabled = busy;
+            btnCancel.Enabled = cancellable;
             btnCheck.Enabled = !busy;
             btnBrowse.Enabled = !busy;
             btnLogin.Enabled = !busy;
+            btnLogout.Enabled = !busy;
             btnUpdateCli.Enabled = !busy;
             cmbMode.Enabled = !busy;
-            chkAutoFallback.Enabled = !busy;
+            chkSubfolders.Enabled = !busy;
             UseWaitCursor = busy;
         }
     }

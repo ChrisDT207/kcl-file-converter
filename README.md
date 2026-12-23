@@ -4,6 +4,19 @@ A Windows desktop application designed to batch convert Zoo/KittyCAD `.kcl` mode
 
 ---
 
+![The converter window](docs/screenshot.png)
+
+## How to Use
+1. Run `ZooStepConverter\ZooStepConverter.exe`.
+2. If the Zoo CLI is missing or outdated, click **Update CLI**. KCL 3.0 files need version 0.2.204 or later.
+3. Click **Login with Zoo** and approve the login in your browser.
+4. Pick the folder with your `.kcl` files, or drag it onto the window. Tick **Include subfolders** if needed.
+5. Click **Convert to STEP**.
+
+The results go into a `STEP_Exports` folder inside the folder you picked, together with `conversion_log.txt`, which holds Zoo's full output for every file. Files that contain no geometry (for example, only parameters) are listed as skipped. Conversions run on Zoo's servers and may use your Zoo credits.
+
+---
+
 ## Architecture Overview
 
 The codebase is structured into a classic **Three-Tier (3-Layer) Architecture** to ensure clean separation of concerns, high maintainability, and modularity:
@@ -11,6 +24,7 @@ The codebase is structured into a classic **Three-Tier (3-Layer) Architecture** 
 ```
 ZooStepConverter/
 ├── DataAccess/                         # DATA ACCESS LAYER (DAL)
+│   ├── FolderLinks.cs                  # Detects junctions and symbolic links
 │   ├── TokenRepository.cs              # DPAPI secure token storage & retrieval
 │   ├── ZooApiClient.cs                 # HTTP REST & OAuth device endpoint client
 │   └── ZooProcessRunner.cs             # CLI process runner & executable discovery
@@ -21,8 +35,8 @@ ZooStepConverter/
 │   │   └── TextHelpers.cs              # JSON parsing, error extractors & text formatters
 │   └── Services/
 │       ├── AuthService.cs              # OAuth2 device login flow & account preflight checks
-│       ├── CliUpdateService.cs         # CLI binary updater with file-lock bypass & fallback
-│       └── StepConversionService.cs    # Batch KCL conversion & KCL 3.0 auto-fallback patch
+│       ├── CliUpdateService.cs         # CLI updater with checksum check & rollback
+│       └── StepConversionService.cs    # Batch KCL conversion
 │
 ├── Presentation/                       # PRESENTATION LAYER (UI)
 │   ├── Forms/
@@ -42,12 +56,12 @@ ZooStepConverter/
 ### 1. Data Access Layer (`ZooStepConverter.DataAccess`)
 - **`TokenRepository`**: Encapsulates Windows DPAPI (`ProtectedData`) encryption to safely persist and retrieve the user's `token.dat` under `%AppData%\ZooStepConverter`.
 - **`ZooApiClient`**: Manages HTTP web requests (`WebRequest`) for OAuth2 device authentication against `https://api.zoo.dev` and GitHub release metadata endpoints.
-- **`ZooProcessRunner`**: Discovers the local `zoo.exe` binary and executes CLI processes with standard I/O redirection, asynchronous stream reading, and environment variable injection (`ZOO_API_TOKEN`).
+- **`ZooProcessRunner`**: Discovers the local `zoo.exe` binary and executes CLI processes with standard I/O redirection, asynchronous stream reading, cancellation, timeouts, and environment variable injection (`ZOO_API_TOKEN`).
 
 ### 2. Business Logic Layer (`ZooStepConverter.BusinessLogic`)
-- **`StepConversionService`**: Orchestrates folder scans, file filtering (Assemblies vs. Parts), invocation of `kcl export`, detection and dynamic patching of KCL 3.0 syntax incompatibilities (`kclVersion = "3.0-preview"`), output file relocation, and progress tracking.
+- **`StepConversionService`**: Orchestrates folder scans, file filtering (Assemblies vs. Parts), invocation of `kcl export`, per-file error handling, output file relocation, logging, and progress tracking.
 - **`AuthService`**: Coordinates OAuth2 device authorization polling, user profile retrieval, account balance / credit limit verification, and status monitoring.
-- **`CliUpdateService`**: Manages Zoo CLI version checks, process shutdown, binary download, and atomic file replacement to bypass Windows OS file locks (Error 5).
+- **`CliUpdateService`**: Downloads the latest Zoo CLI, checks it against the published SHA-256 checksum, and replaces the old version, which is restored if the replacement fails.
 - **`Common` (`ConversionMode`, `TextHelpers`)**: Domain models, regex-based JSON extraction, error string sanitization, and truncation helpers.
 
 ### 3. Presentation Layer (`ZooStepConverter.Presentation`)
@@ -61,7 +75,7 @@ ZooStepConverter/
 ### Option 1: Double-click `Build.bat`
 Run `ZooStepConverter\Build.bat`. It automatically invokes the C# compiler (`csc.exe`) built into Windows:
 ```cmd
-%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /r:System.Security.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:ZooStepConverter.exe /recurse:*.cs
+%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /codepage:65001 /target:winexe /r:System.Security.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:ZooStepConverter.exe /recurse:*.cs
 ```
 *No external SDK or Visual Studio installation is required.*
 
@@ -70,6 +84,11 @@ Open `ZooStepConverter\ZooStepConverter.csproj` in Visual Studio or run:
 ```cmd
 msbuild ZooStepConverter.csproj /p:Configuration=Release
 ```
+
+---
+
+## Running the Tests
+Run `Tests\RunTests.bat`. It uses the same built-in compiler, and never contacts Zoo or uses credits.
 
 ---
 

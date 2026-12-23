@@ -21,15 +21,28 @@ namespace ZooStepConverter.DataAccess
             }
         }
 
-        public static void SaveToken(string token)
+        // Returns false when the token could not be stored.
+        public static bool SaveToken(string token)
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(TokenPath));
                 byte[] enc = ProtectedData.Protect(Encoding.UTF8.GetBytes(token), null, DataProtectionScope.CurrentUser);
                 File.WriteAllBytes(TokenPath, enc);
+                return true;
             }
-            catch { }
+            catch { return false; }
+        }
+
+        // Returns false when a stored token exists but could not be removed.
+        public static bool DeleteToken()
+        {
+            try
+            {
+                if (File.Exists(TokenPath)) File.Delete(TokenPath);
+                return true;
+            }
+            catch { return false; }
         }
 
         public static string LoadToken()
